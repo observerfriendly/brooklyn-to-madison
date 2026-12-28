@@ -20,7 +20,7 @@ const google = key => { kind = 'google'; m.coarse = false; tx($('kerr'), ''); sa
     onRoot: async () => { const n = loads(); if (n >= CAP && !confirm(`This browser has started Google’s map ${n} times this month. Google lists 1,000 free starts a month, then charges your project. Start it anyway?`)) return false; return true }, onStart() { count.set(`${month()} ${loads() + 1}`); meter() },
     onError: (why, more) => { if (why === 'ended') return say('Google stopped sending the map. Reload the page to start it again.'); say(''); tx($('kerr'), WHY[why] || WHY.other); tx($('kmore'), more && (why === 'other') ? `Google says: ${more}` : ''); ask(true) } })); ask(false); credit() };
 const sample = () => { kind = 'sample'; m.coarse = true; m.source('sample/tileset.json'); ask(false); say('Open satellite pictures, with no 3D buildings', 6000); credit() };
-const ask = on => { $('key').hidden = !on; $('mapui').inert = on; if (on) { $('kin').value = ''; set($('close'), 'hidden', ''); if (kind) $('close').removeAttribute('hidden') } };
+const ask = on => { $('key').hidden = !on; $('mapui').inert = on; if (on) { $('kin').value = ''; set($('close'), 'hidden', ''); if (kind || !m) $('close').removeAttribute('hidden') } };
 const meter = () => tx($('meter'), `Started ${loads()} ${loads() === 1 ? 'time' : 'times'} in this browser this month.`);
 const credit = () => { if (kind === 'google') { $('gm').hidden = false; tx($('cr'), m.credits()) } else { $('gm').hidden = true; tx($('cr'), kind === 'sample' ? 'Contains modified Copernicus Sentinel data 2021, ESA WorldCover 2021' : '') } };
 
@@ -41,7 +41,7 @@ const idx = () => { const cs = R().cities; if (mode === 'all') return -1; if (mo
 const step = d => { const cs = R().cities; let i = idx(); if (mode === 'road' && d < 0 && !(near && Math.abs(cityMile(near) - mile) <= 3)) i++; i += d; if (i < 0) return m.all(); if (i >= cs.length) return; mode === 'city' ? m.open(cs[i][0]) : m.road(cs[i][1]); save() };
 
 (async () => {
-  $('site').textContent = location.origin; meter();
+  $('site').textContent = location.origin; meter(); $('mykey').onclick = () => { m?.playing && m.play(false); ask(true); scrollTo(0, 0) }; $('close').onclick = () => ask(false); $('kform').onsubmit = e => e.preventDefault();
   try { data = await (await fetch('data/drive.json')).json();
     m = createMap($('map'), data, { ...window.__test, top: () => 78, draco: 'draco/', onPick: id => { if (id === 'hoo') { say('Heart of Ohio Antique Center, by I-70 near Springfield', 4000); m.road(R().hoo) } else if (data.cities[id]) m.open(id) },
       onMile(x, k) { mile = x; near = k; draw() }, onMode(a, k) { mode = a; cur = k; draw() }, onPlay: draw, onLost() { say('The map stopped to save memory. Reload the page to bring it back.') },
@@ -56,7 +56,7 @@ const step = d => { const cs = R().cities; let i = idx(); if (mode === 'road' &&
   $('tools').onclick = e => { const k = e.target.closest('[data-m]')?.dataset.m; if (k === 'turn') m.turnBy(45); else if (k === 'tilt') { const c = m._.c; m.tiltBy(c.p > 40 ? -c.p : 62) } else if (k === 'speed') { m.speed = { 1: 3, 3: 10, 10: 1 }[m.speed]; tx(e.target.closest('button'), m.speed + '×'); } else if (k) m.zoom(k === 'in' ? .55 : 1.8) };
   $('mile').addEventListener('pointerdown', () => drag = true); addEventListener('pointerup', () => { if (drag) { drag = false; save() } }); addEventListener('pointercancel', () => drag = false); $('mile').addEventListener('input', e => m.road(+e.target.value, 1)); $('mile').addEventListener('change', save);
   $('kform').onsubmit = e => { e.preventDefault(); const k = $('kin').value.trim(); if (!k) return tx($('kerr'), 'Paste your key first.'); $('kin').value = ''; if ($('keep').checked) { kept.set(k); once.set(null) } else { once.set(k); kept.set(null) } google(k) };
-  $('look').onclick = sample; $('close').onclick = () => ask(false); $('mykey').onclick = () => { m.playing && m.play(false); ask(true); scrollTo(0, 0) };
+  $('look').onclick = sample;
   $('forget').onclick = () => { kept.set(null); once.set(null); tx($('kerr'), 'The key is gone from this browser.'); if (kind === 'google') sample(); ask(true) };
   new ResizeObserver(() => m.size()).observe($('map')); m.setVia(st.via); m.mile = Math.min(st.mile || 0, R().mi); mile = m.mile; draw(); m.all();
   const k = kept.get() || once.get(); k ? google(k) : sample(); if (!k) ask(true) })();
