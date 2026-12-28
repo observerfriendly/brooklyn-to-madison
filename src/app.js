@@ -46,7 +46,7 @@ const step = d => { const cs = R().cities; let i = idx(); if (mode === 'road' &&
     m = createMap($('map'), data, { ...window.__test, top: () => 78, draco: 'draco/', onPick: id => { if (id === 'hoo') { say('Heart of Ohio Antique Center, by I-70 near Springfield', 4000); m.road(R().hoo) } else if (data.cities[id]) m.open(id) },
       onMile(x, k) { mile = x; near = k; draw() }, onMode(a, k) { mode = a; cur = k; draw() }, onPlay: draw, onLost() { say('The map stopped to save memory. Reload the page to bring it back.') },
       onFrame(p, n) { const e = $('bar'); e.style.transform = `scaleX(${p.toFixed(3)})`; e.style.opacity = p < 1 ? 1 : 0; if (n && kind === 'google') { if ($('note').textContent === 'Asking Google for the map') say(''); } credit() } }) }
-  catch (e) { console.error(e); return say('The 3D map couldn’t start here. Reload the page, or open it in Safari or Chrome.') }
+  catch (e) { console.error(e); const gl = (() => { try { return !!document.createElement('canvas').getContext('webgl2') } catch { return false } })(); return say(gl ? `The 3D map couldn’t start. Reload the page. (${String(e.message || e).slice(0, 90)})` : 'This browser can’t draw 3D (WebGL 2 is off or missing). Open the page in Safari or Chrome.') }
   window.drive = m;
   $('via').innerHTML = [['a', 'Skip Chicago'], ['b', 'Through Chicago']].map(([k, t]) => `<button type="button" data-via="${k}">${t}</button>`).join('');
   document.querySelector('.app').addEventListener('click', e => { if (!e.target.closest('#key')) tx($('note'), '') }, true);
