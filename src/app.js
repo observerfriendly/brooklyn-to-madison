@@ -22,7 +22,7 @@ const google = key => { kind = 'google'; m.coarse = false; tx($('kerr'), ''); sa
 const sample = () => { kind = 'sample'; m.coarse = true; m.source('sample/tileset.json'); ask(false); say('Open satellite pictures, with no 3D buildings', 6000); credit() };
 const ask = on => { $('key').hidden = !on; $('mapui').inert = on; if (on) { $('kin').value = ''; set($('close'), 'hidden', ''); if (kind || !m) $('close').removeAttribute('hidden') } };
 const meter = () => tx($('meter'), `Started ${loads()} ${loads() === 1 ? 'time' : 'times'} in this browser this month.`);
-const credit = () => { if (kind === 'google') { $('gm').hidden = false; tx($('cr'), m.credits()) } else { $('gm').hidden = true; tx($('cr'), kind === 'sample' ? 'Contains modified Copernicus Sentinel data 2021, ESA WorldCover 2021' : '') } };
+const credit = () => { if (kind === 'google') { $('gm').hidden = false; tx($('cr'), m.credits()) } else { $('gm').hidden = true; tx($('cr'), kind === 'sample' ? 'USGS; ESA WorldCover 2021, contains modified Copernicus Sentinel data 2021' : '') } };
 
 /* the panel */
 let built = '', town0 = null;
