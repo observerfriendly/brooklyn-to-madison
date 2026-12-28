@@ -1,0 +1,102 @@
+// The globe, the road and the names. Streams 3D tiles and never keeps them.
+import * as T from 'three';
+import { TilesRenderer, WGS84_ELLIPSOID } from '3d-tiles-renderer/three';
+import { GLTFExtensionsPlugin } from '3d-tiles-renderer/src/three/plugins/GLTFExtensionsPlugin.js';
+import { DRACOLoader } from 'three/examples/jsm/loaders/DRACOLoader.js';
+const D = Math.PI / 180, RE = 6371000, GEOID = -33, FOV = 36, HALF = Math.tan(FOV / 2 * D), MI = 1609.344;
+export const ease = u => u < .5 ? 4 * u * u * u : 1 - (-2 * u + 2) ** 3 / 2;
+
+export function createMap(el, data, opt = {}) {
+  const R = opt.renderer || new T.WebGLRenderer({ ...(opt.canvas && { canvas: opt.canvas }), antialias: true, powerPreference: 'high-performance' }), cv = R.domElement;
+  const small = Math.min(screen.width || 9999, screen.height || 9999) < 600, still = opt.still ?? matchMedia('(prefers-reduced-motion:reduce)').matches;
+  R.setPixelRatio(Math.min(devicePixelRatio || 1, 2)); R.setClearColor('#9cc9ee', 1);
+  const scene = new T.Scene(), cam = new T.PerspectiveCamera(FOV, 1, 10, 1e7), draco = new DRACOLoader(); draco.setDecoderPath(opt.draco || 'draco/');
+  let tiles = null, src = null, W = 1, H = 1, dirty = 0, raf = 0, moving = false, mode = 'all', via = 'a', mile = 0, cur = null, playing = false, speed = 1, coarse = false, turn = 0, lost = false;
+  const c = { lon: -82, lat: 41, h: 0, d: 2e6, p: 20, b: -74 };
+
+  /* where things are on the earth */
+  const at3 = (lon, lat, h, v) => WGS84_ELLIPSOID.getCartographicToPosition(lat * D, lon * D, h + GEOID, v?.isVector3 ? v : new T.Vector3());
+  const RT = {}; for (const v in data.routes) { const r = data.routes[v], P = r.pts, n = P.length;
+    const at = m => { m = Math.max(0, Math.min(r.mi, m)); let lo = 0, hi = n - 1; while (hi - lo > 1) { const k = (lo + hi) >> 1; P[k][3] <= m ? lo = k : hi = k } const a = P[lo], b = P[hi], f = Math.max(0, Math.min(1, (m - a[3]) / (b[3] - a[3] || 1))); return [0, 1, 2].map(i => a[i] + (b[i] - a[i]) * f) };
+    // which way the road runs, evened out so the view turns gently
+    const N = Math.ceil(r.mi * 4) + 1, raw = []; let last = 0; for (let i = 0; i < N; i++) { const a = at(i / 4 - .6), b = at(i / 4 + 2.2); let h = Math.atan2((b[0] - a[0]) * Math.cos(a[1] * D), b[1] - a[1]) / D; while (h - last > 180) h -= 360; while (h - last < -180) h += 360; raw.push(last = h) }
+    const K = 14, dir = raw.map((_, i) => { let s = 0, w = 0; for (let j = -K; j <= K; j++) { const q = raw[Math.max(0, Math.min(N - 1, i + j))], g = K + 1 - Math.abs(j); s += q * g; w += g } return s / w });
+    RT[v] = { ...r, at, dir: m => { const i = Math.max(0, Math.min(N - 1.001, m * 4)), a = i | 0; return dir[a] + (dir[a + 1] - dir[a]) * (i - a) } } }
+
+  /* the road: a ribbon that keeps its width on screen, lifted toward the eye so the ground never cuts it */
+  const res = { value: new T.Vector2(1, 1) }, lift = { value: 30 };
+  const VS = 'attribute vec3 pa,pb;attribute float sd;uniform vec2 res;uniform float wd,lift;vec4 pj(vec3 p){vec4 q=modelViewMatrix*vec4(p,1.);float l=length(q.xyz);q.xyz*=1.-min(.5,lift/l+.004);return projectionMatrix*q;}void main(){vec4 c=pj(position),a=pj(pa),b=pj(pb);if(a.w<=0.)a=c;if(b.w<=0.)b=c;vec2 d=(b.xy/b.w-a.xy/a.w)*res;float l=length(d);d=l>0.?d/l:vec2(1.,0.);c.xy+=vec2(-d.y,d.x)*sd*wd/res*c.w;gl_Position=c;}';
+  const road = new T.Group(); scene.add(road);
+  const mat = (color, wd, a, hid) => new T.ShaderMaterial({ transparent: true, depthWrite: false, depthFunc: hid ? T.GreaterDepth : T.LessEqualDepth, side: T.DoubleSide, uniforms: { res, lift, wd: { value: wd } }, vertexShader: VS, fragmentShader: `void main(){gl_FragColor=vec4(${new T.Color(color).convertLinearToSRGB().toArray().map(x => x.toFixed(4)).join()},${a});}` });
+  const mats = [mat('#ffffff', 5.6, '1.', 0), mat('#6219ff', 3.4, '1.', 0), mat('#6219ff', 2.4, '.45', 1)];
+  for (const v in RT) { const P = RT[v].pts, g = new T.Group(); g.visible = v === via; RT[v].g = g; road.add(g);
+    for (let s = 0; s < P.length - 1; s += 160) { const q = P.slice(Math.max(0, s - 1), s + 162), o = at3(...q[q.length >> 1]), L = q.map(p => at3(p[0], p[1], p[2] + 3).sub(o)), pos = [], pa = [], pb = [], sd = [], ix = []; const from = s ? 1 : 0, to = Math.min(L.length - 1, from + 160);
+      for (let i = from; i <= to; i++) { for (const e of [-1, 1]) { L[i].toArray(pos, pos.length); L[Math.max(0, i - 1)].toArray(pa, pa.length); L[Math.min(L.length - 1, i + 1)].toArray(pb, pb.length); sd.push(e) } if (i < to) { const k = (i - from) * 2; ix.push(k, k + 1, k + 2, k + 2, k + 1, k + 3) } }
+      const G = new T.BufferGeometry(); G.setAttribute('position', new T.Float32BufferAttribute(pos, 3)); G.setAttribute('pa', new T.Float32BufferAttribute(pa, 3)); G.setAttribute('pb', new T.Float32BufferAttribute(pb, 3)); G.setAttribute('sd', new T.Float32BufferAttribute(sd, 1)); G.setIndex(ix);
+      mats.forEach((m, k) => { const x = new T.Mesh(G, m); x.position.copy(o); x.frustumCulled = false; x.renderOrder = 10 + [1, 2, 0][k]; g.add(x) }) } }
+
+  /* camera: a point on the ground, how far, how tilted, which way */
+  const E = new T.Vector3(), N = new T.Vector3(), U = new T.Vector3(), F = new T.Vector3(), A = new T.Vector3(), sky = new T.Color(), LOW = new T.Color('#9cc9ee'), HI = new T.Color('#0a1a38');
+  const place = s => { at3(s.lon, s.lat, s.h, A); const lo = s.lon * D, la = s.lat * D; U.set(Math.cos(la) * Math.cos(lo), Math.cos(la) * Math.sin(lo), Math.sin(la)); E.set(-Math.sin(lo), Math.cos(lo), 0); N.crossVectors(U, E); F.copy(N).multiplyScalar(Math.cos(s.b * D)).addScaledVector(E, Math.sin(s.b * D));
+    cam.position.copy(A).addScaledVector(U, Math.cos(s.p * D) * s.d).addScaledVector(F, -Math.sin(s.p * D) * s.d); cam.up.copy(s.p < 1 ? F : U); const alt = Math.max(60, s.h + s.d * Math.cos(s.p * D)), hz = Math.sqrt(alt * (2 * RE + alt)); cam.near = Math.max(4, s.d * Math.cos(s.p * D) * .04); cam.far = hz * 1.25 + s.d * 1.5 + 30000; cam.aspect = W / H; cam.updateProjectionMatrix(); cam.lookAt(A); cam.updateMatrixWorld(true); lift.value = Math.max(14, s.d * .006); sky.lerpColors(LOW, HI, Math.max(0, Math.min(1, (alt - 4e4) / 3e5))); R.setClearColor(sky, 1); el.dataset.tone = alt > 1.6e5 ? 'dark' : 'light' };
+  const V = new T.Vector3(), Q = new T.Vector3(); const proj = p => { V.copy(p).project(cam); const x = [(V.x + 1) / 2 * W, (1 - V.y) / 2 * H, V.z]; Q.copy(p).sub(cam.position); if (Q.dot(p) > 0) x[2] = 2; return x }; // behind the earth counts as out of sight
+  const fit = (pts, pd, p, b) => { const s = { lon: 0, lat: 0, h: 0, d: 2e6, p, b }, xs = pts.map(q => q[0]), ys = pts.map(q => q[1]); s.lon = (Math.min(...xs) + Math.max(...xs)) / 2; s.lat = (Math.min(...ys) + Math.max(...ys)) / 2; const P = pts.map(q => at3(q[0], q[1], q[2] || 0));
+    for (let i = 0; i < 40; i++) { place(s); const q = P.map(proj), x0 = Math.min(...q.map(a => a[0])), x1 = Math.max(...q.map(a => a[0])), y0 = Math.min(...q.map(a => a[1])), y1 = Math.max(...q.map(a => a[1])), k = Math.max((x1 - x0) / (W - pd[1] - pd[3]), (y1 - y0) / (H - pd[0] - pd[2])), u = s.d * 2 * HALF / H; pan(s, -((x0 + x1) / 2 - (pd[3] + W - pd[1]) / 2) * .8, -((y0 + y1) / 2 - (pd[0] + H - pd[2]) / 2) * .8); s.d *= 1 + (k - 1) * .7 } return s };
+  const pan = (s, dx, dy) => { const u = s.d * 2 * HALF / H, r = s.b * D, y = dy / Math.max(.4, Math.cos(s.p * D)), e = -(dx * Math.cos(r) - y * Math.sin(r)) * u, n = (dx * Math.sin(r) + y * Math.cos(r)) * u; s.lat = Math.max(-80, Math.min(80, s.lat + n / 111000)); s.lon += e / (111320 * Math.cos(s.lat * D)) };
+  // tilt stops short of level far out, where only the edge of the earth would be left to see
+  const tilt = (p, d = c.d) => Math.max(0, Math.min(d < 3e4 ? 70 : d < 3e5 ? 62 : 48, p));
+
+  /* draw only when something changed or is still arriving */
+  const settle = () => { const s = tiles?.stats; return s && (s.downloading + s.parsing + (s.queued || 0) > 0) };
+  const paint = () => { dirty = 0; if (W < 2 || lost) return; place(c); if (tiles) { tiles.setCamera(cam); tiles.setResolution(cam, W * (small ? 1.25 : 1.5), H * (small ? 1.25 : 1.5)); tiles.update() } R.render(scene, cam); lay(); opt.onFrame?.(tiles?.loadProgress ?? 1, tiles?.visibleTiles?.size || 0); if (settle()) ask() };
+  const ask = () => { if (!dirty) dirty = requestAnimationFrame(paint) };
+  const stop = () => { cancelAnimationFrame(raf); moving = false }; const run = (ms, f) => new Promise(ok => { stop(); const me = ++run.n; if (still) { f(1); ask(); return ok(true) } const t0 = performance.now(); moving = true; const s = t => { if (me !== run.n) return ok(false); const u = Math.min(1, Math.max(0, (t - t0) / ms)); moving = u < 1; f(ease(u)); ask(); u < 1 ? raf = requestAnimationFrame(s) : ok(true) }; raf = requestAnimationFrame(s) }); run.n = 0;
+  const km = (a, b) => Math.hypot((a.lon - b.lon) * Math.cos(a.lat * D), a.lat - b.lat) * 111320;
+  // a long way is flown high, so the ground below has time to arrive
+  const fly = (to, ms) => { const a = { ...c }, far = km(a, to), top = Math.max(a.d, to.d, far * .9), db = ((to.b - a.b) % 360 + 540) % 360 - 180, hop = Math.log(top / Math.sqrt(a.d * to.d)); return run(ms ?? Math.min(5200, 1100 + Math.sqrt(far) * 3.2 + Math.abs(Math.log(to.d / a.d)) * 260), e => { const m = Math.max(0, Math.min(1, (e - .12) / .76)), g = far > 4 * Math.min(a.d, to.d) ? m * m * (3 - 2 * m) : e; c.lon = a.lon + (to.lon - a.lon) * g; c.lat = a.lat + (to.lat - a.lat) * g; c.h = a.h + (to.h - a.h) * g; const bump = far > 2 * Math.min(a.d, to.d) ? Math.max(0, hop) * Math.sin(Math.PI * e) ** 1.2 : 0; c.d = Math.exp(Math.log(a.d) + (Math.log(to.d) - Math.log(a.d)) * e + bump); c.p = a.p + (to.p - a.p) * e; if (bump > 0) c.p = Math.min(c.p, 62 - 30 * Math.sin(Math.PI * e)); c.b = a.b + db * e }) };
+
+  /* names are real buttons over the picture */
+  const box = document.createElement('div'), car = document.createElement('i'); box.className = 'names'; car.className = 'car'; cv.setAttribute('aria-hidden', 'true'); el.prepend(cv, box); box.append(car); let labels = [];
+  const SIDES = [[1, 0], [-1, 0], [0, -1], [0, 1], [1, 1], [-1, 1], [1, -1], [-1, -1]];
+  const names = a => { const old = Object.fromEntries(labels.map(l => [l.id, l])); labels = a.map(n => { const l = old[n.id] || { id: n.id, el: document.createElement('button') }; delete old[n.id]; if (!l.el.parentNode) { l.el.type = 'button'; l.el.innerHTML = '<i></i><span></span>'; l.el.onclick = () => opt.onPick?.(l.id); box.append(l.el) } const k = 'nm ' + (n.cls || ''); if (l.el.className !== k) l.el.className = k; const s = l.el.lastChild; if (s.textContent !== n.text) { s.textContent = n.text; l.w = 0 } l.at = at3(...n.at); l.pri = n.pri || 0; return l }); Object.values(old).forEach(l => l.el.remove()) };
+  const lay = () => { const cp = mode === 'road' ? proj(at3(...RT[via].at(mile))) : null; car.style.display = cp && cp[2] < 1 ? '' : 'none'; if (cp) car.style.transform = `translate(${cp[0].toFixed(1)}px,${cp[1].toFixed(1)}px)`;
+    labels.forEach(l => { if (!l.w) { const s = l.el.lastChild; l.w = s.offsetWidth || s.textContent.length * 7.4 + 12; l.h = s.offsetHeight || 24 } l.q = proj(l.at) });
+    if (!moving && !P.size) { const used = labels.map(l => [l.q[0] - 6, l.q[1] - 6, l.q[0] + 6, l.q[1] + 6, l, 7]), top = opt.top?.() ?? 60; if (cp) used.push([cp[0] - 11, cp[1] - 11, cp[0] + 11, cp[1] + 11]);
+      [...labels].sort((a, b) => b.pri - a.pri).forEach(l => { let best = null, bs = 1e9; SIDES.forEach((s, i) => { const x = l.q[0] + (s[0] < 0 ? -l.w - 10 : s[0] > 0 ? 10 : -l.w / 2), y = l.q[1] + (s[1] < 0 ? -l.h - 9 : s[1] > 0 ? 9 : -l.h / 2), r = [x - 2, y - 1, x + l.w + 2, y + l.h + 1]; let k = i * .6 + (l.side === s ? -.5 : 0); if (r[0] < 4 || r[2] > W - 4 || r[1] < top || r[3] > H - 4) k += 60; used.forEach(u => { if (u[4] !== l && r[0] < u[2] && r[2] > u[0] && r[1] < u[3] && r[3] > u[1]) k += u[5] || 30 }); if (k < bs) { bs = k; best = [s, r, x - l.q[0], y - l.q[1]] } }); l.side = best[0]; l.off = [best[2], best[3]]; l.hide = bs >= 22; if (!l.hide) used.push([...best[1], l]) }) }
+    labels.forEach(l => { const o = l.off || [10, -l.h / 2], out = l.q[2] > 1 || l.q[0] < -30 || l.q[0] > W + 30 || l.q[1] < -10 || l.q[1] > H + 30; l.el.style.visibility = out ? 'hidden' : ''; l.el.style.transform = `translate(${l.q[0].toFixed(1)}px,${l.q[1].toFixed(1)}px)`; l.el.lastChild.style.transform = `translate(${o[0].toFixed(1)}px,${o[1].toFixed(1)}px)`; l.el.lastChild.style.visibility = l.hide || out ? 'hidden' : 'visible' }) };
+
+  /* what is showing */
+  const cities = () => RT[via].cities, here = r => { let b = null; for (const [k, m] of cities()) { const d = Math.abs(m - mile); if (d <= r && (!b || d < b[1])) b = [k, d] } return b?.[0] || null }, cityMile = k => cities().find(a => a[0] === k)?.[1] ?? 0;
+  const BIG = ['bk', 'md', 'chi', 'ind', 'har', 'col', 'whe', 'cha', 'spr', 'all', 'day', 'roc', 'blo', 'laf', 'zan', 'was', 'nwk', 'ric', 'dan', 'gar', 'eas', 'jan', 'man', 'bet', 'cra', 'bel'];
+  const show = () => { for (const v in RT) RT[v].g.visible = v === via; const h = mode === 'road' ? here(3) : mode === 'city' ? cur : null, L = cities().filter(([k]) => !(mode === 'city' && k === cur)).map(([k]) => ({ id: k, text: data.cities[k].n, at: data.cities[k].c, pri: k === h ? 99 : 50 - BIG.indexOf(k), cls: k === h ? 'sel' : '' })); if (mode !== 'all') L.push({ id: 'hoo', text: 'Heart of Ohio', at: data.hoo, pri: 5 }); if (mode === 'city') data.cities[cur].lm.forEach((l, i) => L.push({ id: 'lm' + i, text: l[0], at: [l[1], l[2], l[3]], pri: 80 - i, cls: 'mark' })); names(L) };
+  const wide = () => W > H * 1.25;
+  const tAll = () => fit(RT[via].pts.filter((_, i, a) => i % 40 === 0 || i === a.length - 1), wide() ? [opt.top?.() ?? 90, 120, 50, 120] : [opt.top?.() ?? 90, 60, 40, 60], wide() ? 18 : 14, wide() ? 0 : -74);
+  const tRoad = m => { const p = RT[via].at(m), b = RT[via].dir(m), d = (coarse ? 26000 : wide() ? 3600 : 4200) * Math.sqrt(speed), k = .14 * d; return { lon: p[0] + Math.sin(b * D) * k / (111320 * Math.cos(p[1] * D)), lat: p[1] + Math.cos(b * D) * k / 111000, h: p[2], d, p: 62, b } };
+  const tCity = k => { const q = data.cities[k].c, big = { man: 3600, chi: 3600, bk: 3000, ind: 2500, col: 2500 }[k] || 2000; return { lon: q[0], lat: q[1], h: q[2], d: big * (wide() ? .9 : 1) * (coarse ? 2.2 : 1), p: coarse ? 52 : 62, b: { bk: 325, man: 20, md: 228, chi: 300 }[k] ?? RT[via].dir(cityMile(k)) } };
+  const tell = () => { opt.onMile?.(mile, here(3)); opt.onMode?.(mode, cur) }, halt = () => { playing = false; run.n++; stop(); opt.onPlay?.(false) };
+  const all = () => { halt(); turn++; mode = 'all'; cur = null; show(); tell(); return fly(tAll()) };
+  const goto = async (m, now) => { const me = ++turn; playing && halt(); const was = mode; mode = 'road'; cur = null; const a = mile; mile = Math.max(0, Math.min(RT[via].mi, m)); if (now) { run.n++; stop(); Object.assign(c, tRoad(mile)); if (was !== 'road') show(); tell(); return ask() } show(); tell(); await fly(tRoad(mile)); if (me === turn) { show(); tell(); ask() } };
+  const open = async k => { const me = ++turn; playing && halt(); mode = 'city'; cur = k; mile = cityMile(k); show(); tell(); await fly(tCity(k)); if (me === turn) ask() };
+  const play = on => { if (!on) { halt(); show(); return ask() } turn++; run.n++; stop(); const was = mode; mode = 'road'; cur = null; if (mile > RT[via].mi - .5) mile = 0; playing = true; opt.onPlay?.(true); show(); tell(); let t0 = 0, h0 = here(3); const me = run.n, go = () => { const s = t => { if (!playing || me !== run.n) return; const dt = t0 ? Math.min(.1, (t - t0) / 1000) : 0; t0 = t; mile = Math.min(RT[via].mi, mile + speed * (here(4) ? .22 : .42) * dt); const g = tRoad(mile), k = 1 - Math.exp(-dt * 2.2), db = ((g.b - c.b) % 360 + 540) % 360 - 180; for (const i of ['lon', 'lat', 'h', 'p']) c[i] += (g[i] - c[i]) * k; c.d *= Math.pow(g.d / c.d, k); c.b += db * k; moving = true; const h = here(3); if (h !== h0) { h0 = h; show() } opt.onMile?.(mile, h); ask(); if (mile >= RT[via].mi) { halt(); show(); ask() } else raf = requestAnimationFrame(s) }; raf = requestAnimationFrame(s) }; go() };
+
+  /* touch: one finger moves the map; two zoom, turn and tilt. Mouse: drag moves, right button or shift turns, wheel zooms */
+  const P = new Map(); let g2 = null, wh = 0; const LIM = [250, 6e6], zoomTo = d => { c.d = Math.max(LIM[0], Math.min(LIM[1], d)); c.p = tilt(c.p) };
+  const two = () => { const [a, b] = [...P.values()]; return { l: Math.hypot(a.x - b.x, a.y - b.y) || 1, t: Math.atan2(b.y - a.y, b.x - a.x), x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 } };
+  cv.addEventListener('pointerdown', e => { if (playing) { halt(); show() } else { run.n++; stop() } P.set(e.pointerId, { x: e.clientX, y: e.clientY }); try { cv.setPointerCapture(e.pointerId) } catch { } if (P.size === 2) g2 = two() });
+  cv.addEventListener('pointermove', e => { const p = P.get(e.pointerId); if (!p) return; const dx = e.clientX - p.x, dy = e.clientY - p.y; p.x = e.clientX; p.y = e.clientY;
+    if (P.size === 2) { const n = two(); zoomTo(c.d * g2.l / n.l); let r = (n.t - g2.t) / D; if (r > 180) r -= 360; if (r < -180) r += 360; c.b -= r; if (Math.abs(n.l - g2.l) < 1.5 && Math.abs(r) < .6) { c.p = tilt(c.p - (n.y - g2.y) * .22); pan(c, n.x - g2.x, 0) } else pan(c, n.x - g2.x, n.y - g2.y); g2 = n }
+    else if (P.size === 1) { if (e.shiftKey || e.buttons === 2) { c.b -= dx * .3; c.p = tilt(c.p - dy * .25) } else pan(c, dx, dy) } ask() });
+  const up = e => { P.delete(e.pointerId); g2 = P.size === 2 ? two() : null; if (!P.size) { moving = false; ask() } };
+  cv.addEventListener('pointerup', up); cv.addEventListener('pointercancel', up); cv.addEventListener('contextmenu', e => e.preventDefault());
+  cv.addEventListener('wheel', e => { e.preventDefault(); if (playing) { halt(); show() } run.n++; stop(); moving = true; zoomTo(c.d * Math.exp(Math.max(-60, Math.min(60, e.deltaY)) * .004)); ask(); clearTimeout(wh); wh = setTimeout(() => { moving = false; ask() }, 160) }, { passive: false });
+  cv.addEventListener('webglcontextlost', e => { e.preventDefault(); lost = true; halt(); opt.onLost?.() });
+
+  /* swap in a source of tiles: Google's with a key, or the open sample */
+  const source = (url, plugin) => { if (tiles) { scene.remove(tiles.group); tiles.dispose() } src = plugin || null; tiles = new TilesRenderer(url); tiles.registerPlugin(new GLTFExtensionsPlugin({ dracoLoader: draco, autoDispose: false })); if (plugin) tiles.registerPlugin(plugin); tiles.errorTarget = small ? 24 : 20; const MB = 2 ** 20; tiles.lruCache.maxBytesSize = (small ? 280 : 700) * MB; tiles.lruCache.minBytesSize = (small ? 180 : 450) * MB; tiles.downloadQueue.maxJobsPerOrigin = small ? 8 : 16; tiles.parseQueue.maxJobs = small ? 2 : 5;
+    for (const k of ['needs-update', 'load-tileset', 'load-content', 'load-model', 'tiles-load-end', 'tile-visibility-change']) tiles.addEventListener(k, ask); tiles.addEventListener('load-error', e => { opt.onTileError?.(e); ask() }); scene.add(tiles.group); ask(); return tiles };
+  const size = () => { W = el.clientWidth; H = el.clientHeight; if (W < 2 || H < 2) return; R.setSize(W, H, false); res.value.set(W, H); if (mode === 'all' && !moving) Object.assign(c, tAll()); ask() };
+  size(); show();
+  return { all, road: goto, open, play, source, size, ask, tell, get playing() { return playing }, get mile() { return mile }, set mile(m) { mile = m }, get mode() { return mode }, at: m => RT[via].at(m), routes: RT, credits: () => { const o = []; if (src?.getAttributions && tiles?.visibleTiles.size) src.getAttributions(o); return o.map(a => a.value).filter(Boolean).join('; ') },
+    setVia(v) { if (v === via) return; const k = here(3), m = mile; via = v; mile = k && cities().some(a => a[0] === k) ? cityMile(k) : Math.min(m, RT[v].mi); if (mode === 'city' && !cities().some(a => a[0] === cur)) mode = 'road'; show(); tell(); return mode === 'all' ? all() : mode === 'road' ? goto(mile) : ask() },
+    zoom(k) { playing && halt(); return fly({ ...c, d: Math.max(LIM[0], Math.min(LIM[1], c.d * k)) }, 420) }, turnBy(a) { playing && halt(); return fly({ ...c, b: c.b + a }, 520) }, tiltBy(a) { playing && halt(); return fly({ ...c, p: tilt(c.p + a) }, 420) }, set speed(s) { speed = s }, get speed() { return speed },
+    set coarse(v) { coarse = v }, get coarse() { return coarse }, _: { c, cam, scene, R, get tiles() { return tiles }, labels: () => labels, paint, settle, place, get dirty() { return dirty } } } }
